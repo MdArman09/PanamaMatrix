@@ -9,6 +9,38 @@ public class PricingEngine {
         try (TickStorage storage = new OffHeapTickStorage()) {
 
             storage.allocateMemory();
+            System.out.println("\n========== TICK MEMORY LAYOUT ==========");
+
+            System.out.println(
+                    "Record size: " + TickMemoryLayout.SIZE + " bytes"
+            );
+
+            System.out.println(
+                    "Record alignment: "
+                            + TickMemoryLayout.LAYOUT.byteAlignment()
+            );
+
+            System.out.println(
+                    "Timestamp offset: " + TickMemoryLayout.TIMESTAMP_OFFSET
+            );
+
+            System.out.println(
+                    "Bid offset: " + TickMemoryLayout.BID_OFFSET
+            );
+
+            System.out.println(
+                    "Ask offset: " + TickMemoryLayout.ASK_OFFSET
+            );
+
+            System.out.println(
+                    "Bid Quantity offset: " + TickMemoryLayout.BID_QTY_OFFSET
+            );
+
+            System.out.println(
+                    "Ask Quantity offset: " + TickMemoryLayout.ASK_QTY_OFFSET
+            );
+
+            System.out.println("========================================");
 
             storage.insertTick(
                     1733900000000L, 2450.50, 2451.00, 1000, 1200);

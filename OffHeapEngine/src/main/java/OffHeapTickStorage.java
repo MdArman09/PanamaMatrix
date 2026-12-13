@@ -9,7 +9,7 @@ public class OffHeapTickStorage
         extends OffHeapMemoryAllocation
         implements TickStorage {
 
-    private static final long TICK_SIZE = 40;
+
     private static final long MAX_TICKS = 1_000_000;
 
     private Arena arena;
@@ -37,23 +37,37 @@ public class OffHeapTickStorage
 
         try {
             offset = Math.multiplyExact(
-                    tickCount, TICK_SIZE);
+                    tickCount, TickMemoryLayout.SIZE);
         } catch (ArithmeticException e) {
             throw new BufferFullException(
                     "Tick memory offset overflow.");
         }
 
-        if (offset > memory.byteSize() - TICK_SIZE) {
+        if (offset > memory.byteSize() - TickMemoryLayout.SIZE) {
             throw new BufferFullException(
                     "Off-heap tick buffer is full.");
         }
-
+        //Write values using layout-derived VarHandles.
         try {
-            memory.set(ValueLayout.JAVA_LONG, offset, timestamp);
-            memory.set(ValueLayout.JAVA_DOUBLE, offset + 8, bid);
-            memory.set(ValueLayout.JAVA_DOUBLE, offset + 16, ask);
-            memory.set(ValueLayout.JAVA_LONG, offset + 24, bidQty);
-            memory.set(ValueLayout.JAVA_LONG, offset + 32, askQty);
+            TickMemoryLayout.TIMESTAMP_HANDLE.set(
+                    memory, offset, timestamp
+            );
+
+            TickMemoryLayout.BID_HANDLE.set(
+                    memory, offset, bid
+            );
+
+            TickMemoryLayout.ASK_HANDLE.set(
+                    memory, offset, ask
+            );
+
+            TickMemoryLayout.BID_QTY_HANDLE.set(
+                    memory, offset, bidQty
+            );
+
+            TickMemoryLayout.ASK_QTY_HANDLE.set(
+                    memory, offset, askQty
+            );
 
             // Increment only after the complete record is written.
             tickCount++;
@@ -102,23 +116,34 @@ public class OffHeapTickStorage
         MemorySegment memory = getMemorySegment();
 
         long offset = Math.multiplyExact(
-                index, TICK_SIZE);
+                index, TickMemoryLayout.SIZE);
 
         try {
-            long timestamp = memory.get(
-                    ValueLayout.JAVA_LONG, offset);
+            // Read values using the same layout-derived VarHandles.
+            long timestamp = (long)
+                    TickMemoryLayout.TIMESTAMP_HANDLE.get(
+                            memory, offset
+                    );
 
-            double bid = memory.get(
-                    ValueLayout.JAVA_DOUBLE, offset + 8);
+            double bid = (double)
+                    TickMemoryLayout.BID_HANDLE.get(
+                            memory, offset
+                    );
 
-            double ask = memory.get(
-                    ValueLayout.JAVA_DOUBLE, offset + 16);
+            double ask = (double)
+                    TickMemoryLayout.ASK_HANDLE.get(
+                            memory, offset
+                    );
 
-            long bidQty = memory.get(
-                    ValueLayout.JAVA_LONG, offset + 24);
+            long bidQty = (long)
+                    TickMemoryLayout.BID_QTY_HANDLE.get(
+                            memory, offset
+                    );
 
-            long askQty = memory.get(
-                    ValueLayout.JAVA_LONG, offset + 32);
+            long askQty = (long)
+                    TickMemoryLayout.ASK_QTY_HANDLE.get(
+                            memory, offset
+                    );
 
             System.out.println("\nTick: " + index);
             System.out.println("Timestamp: " + timestamp);
@@ -126,6 +151,7 @@ public class OffHeapTickStorage
             System.out.println("Ask: " + ask);
             System.out.println("Bid Quantity: " + bidQty);
             System.out.println("Ask Quantity: " + askQty);
+
 
         } catch (RuntimeException e) {
             throw new IllegalStateException(
@@ -158,23 +184,33 @@ public class OffHeapTickStorage
 
         for (long index = 0; index < tickCount; index++) {
 
-            long offset = Math.multiplyExact(index, TICK_SIZE);
+            long offset = Math.multiplyExact(index, TickMemoryLayout.SIZE);
 
             try {
-                long timestamp = memory.get(
-                        ValueLayout.JAVA_LONG, offset);
+                long timestamp = (long)
+                        TickMemoryLayout.TIMESTAMP_HANDLE.get(
+                                memory, offset
+                        );
 
-                double bid = memory.get(
-                        ValueLayout.JAVA_DOUBLE, offset + 8);
+                double bid = (double)
+                        TickMemoryLayout.BID_HANDLE.get(
+                                memory, offset
+                        );
 
-                double ask = memory.get(
-                        ValueLayout.JAVA_DOUBLE, offset + 16);
+                double ask = (double)
+                        TickMemoryLayout.ASK_HANDLE.get(
+                                memory, offset
+                        );
 
-                long bidQty = memory.get(
-                        ValueLayout.JAVA_LONG, offset + 24);
+                long bidQty = (long)
+                        TickMemoryLayout.BID_QTY_HANDLE.get(
+                                memory, offset
+                        );
 
-                long askQty = memory.get(
-                        ValueLayout.JAVA_LONG, offset + 32);
+                long askQty = (long)
+                        TickMemoryLayout.ASK_QTY_HANDLE.get(
+                                memory, offset
+                        );
 
                 System.out.printf(
                         Locale.US,
