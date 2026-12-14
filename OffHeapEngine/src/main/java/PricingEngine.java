@@ -2,6 +2,8 @@ import Exception.BufferFullException;
 import Exception.InvalidMarketDataException;
 import Exception.MemoryAllocationException;
 
+import java.util.Locale;
+
 public class PricingEngine {
 
     public static void main(String[] args) {
@@ -78,7 +80,8 @@ public class PricingEngine {
                             + storage.getTickCount());
             // Step 4: Read directly from MemorySegment
             // and display all stored ticks.
-            storage.displayAllTicks();
+            displayTicks(storage);
+
 
 
         } catch (BufferFullException e) {
@@ -108,5 +111,56 @@ public class PricingEngine {
 
             e.printStackTrace();
         }
+    }
+    private static void displayTicks(TickStorage storage) {
+
+        System.out.println(
+                "\n=============== OFF-HEAP TICK DATA ==============="
+        );
+
+        System.out.printf(
+                Locale.US,
+                "%-5s %-16s %-12s %-12s %-12s %-12s%n",
+                "Index",
+                "Timestamp",
+                "Bid",
+                "Ask",
+                "Bid Qty",
+                "Ask Qty"
+        );
+
+        System.out.println(
+                "---------------------------------------------------------------"
+        );
+
+
+        // Retrieve every tick from off-heap memory.
+        for (long index = 0;
+             index < storage.getTickCount();
+             index++) {
+
+            MarketTick tick = storage.readTick(index);
+
+
+            // Display the returned MarketTick object.
+            System.out.printf(
+                    Locale.US,
+                    "%-5d %-16d %-12.2f %-12.2f %-12d %-12d%n",
+                    index,
+                    tick.timestamp(),
+                    tick.bid(),
+                    tick.ask(),
+                    tick.bidQty(),
+                    tick.askQty()
+            );
+        }
+
+        System.out.println(
+                "---------------------------------------------------------------"
+        );
+
+        System.out.println(
+                "Total ticks displayed: " + storage.getTickCount()
+        );
     }
 }

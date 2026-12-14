@@ -7,9 +7,9 @@ public interface TickStorage extends AutoCloseable {
             long bidQty,
             long askQty
     );
-    void readTick(long timestamp);
+    MarketTick readTick(long timestamp);
     long getTickCount();
-    void displayAllTicks();
+//    void displayAllTicks();
     @Override
     void close();
 }

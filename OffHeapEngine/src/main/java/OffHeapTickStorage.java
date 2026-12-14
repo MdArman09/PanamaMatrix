@@ -5,16 +5,22 @@ import java.lang.foreign.ValueLayout;
 import Exception.BufferFullException;
 import Exception.InvalidMarketDataException;
 import java.util.Locale;
+
+
 public class OffHeapTickStorage
         extends OffHeapMemoryAllocation
         implements TickStorage {
 
+    // Maximum number of records allowed by this implementation.
+    private static final long MAX_TICKS = 1_000_000L;
 
-    private static final long MAX_TICKS = 1_000_000;
-
-    private Arena arena;
-    private MemorySegment memorySegment;
+    // Tracks successfully inserted records.
     private long tickCount = 0;
+
+
+    // ==================================================
+    // 1. INSERT MARKET TICK
+    // ==================================================
 
     @Override
     public void insertTick(
@@ -24,52 +30,45 @@ public class OffHeapTickStorage
             long bidQty,
             long askQty) {
 
-        // Validate market data before writing.
-        validateMarketData(
-                bid, ask, bidQty, askQty);
-        if(tickCount>=MAX_TICKS) {
-            throw new BufferFullException("Maximum tick capacity reached");
+        // Validate input before writing anything.
+        validateMarketData(bid, ask, bidQty, askQty);
+
+        // Check configured record capacity.
+        if (tickCount >= MAX_TICKS) {
+            throw new BufferFullException(
+                    "Maximum tick capacity reached."
+            );
         }
 
-        MemorySegment memory =getMemorySegment();
-
-        long offset;
+        // Obtain a bounded slice for the next record.
+        MemorySegment tickRecord = getNextWritableRecord();
 
         try {
-            offset = Math.multiplyExact(
-                    tickCount, TickMemoryLayout.SIZE);
-        } catch (ArithmeticException e) {
-            throw new BufferFullException(
-                    "Tick memory offset overflow.");
-        }
 
-        if (offset > memory.byteSize() - TickMemoryLayout.SIZE) {
-            throw new BufferFullException(
-                    "Off-heap tick buffer is full.");
-        }
-        //Write values using layout-derived VarHandles.
-        try {
+            // Write fields using layout-derived VarHandles.
+            // Each VarHandle knows its field's internal offset.
+
             TickMemoryLayout.TIMESTAMP_HANDLE.set(
-                    memory, offset, timestamp
+                    tickRecord, 0L, timestamp
             );
 
             TickMemoryLayout.BID_HANDLE.set(
-                    memory, offset, bid
+                    tickRecord, 0L, bid
             );
 
             TickMemoryLayout.ASK_HANDLE.set(
-                    memory, offset, ask
+                    tickRecord, 0L, ask
             );
 
             TickMemoryLayout.BID_QTY_HANDLE.set(
-                    memory, offset, bidQty
+                    tickRecord, 0L, bidQty
             );
 
             TickMemoryLayout.ASK_QTY_HANDLE.set(
-                    memory, offset, askQty
+                    tickRecord, 0L, askQty
             );
 
-            // Increment only after the complete record is written.
+            // Increment only after all fields are written.
             tickCount++;
 
         } catch (RuntimeException e) {
@@ -77,9 +76,167 @@ public class OffHeapTickStorage
             throw new IllegalStateException(
                     "Failed to insert market tick at index "
                             + tickCount,
-                    e);
+                    e
+            );
         }
     }
+
+
+    // ==================================================
+    // 2. GET NEXT WRITABLE RECORD
+    // ==================================================
+
+    private MemorySegment getNextWritableRecord() {
+
+        // Obtain the complete allocated memory.
+        MemorySegment memory = getMemorySegment();
+
+        long recordSize = TickMemoryLayout.SIZE;
+
+        long offset;
+
+        try {
+
+            // Calculate the starting position of the next record.
+            offset = Math.multiplyExact(
+                    tickCount,
+                    recordSize
+            );
+
+        } catch (ArithmeticException e) {
+
+            throw new BufferFullException(
+                    "Tick memory offset overflow."
+            );
+        }
+
+        // Ensure that the complete record fits in memory.
+        if (memory.byteSize() < recordSize ||
+                offset > memory.byteSize() - recordSize) {
+
+            throw new BufferFullException(
+                    "Off-heap tick buffer is full."
+            );
+        }
+
+        // Return a bounded view of exactly 40 bytes.
+        return memory.asSlice(offset, recordSize);
+    }
+
+
+    // ==================================================
+    // 3. GET READABLE RECORD
+    // ==================================================
+
+    private MemorySegment getReadableRecord(long index) {
+
+        // Validate the requested record index.
+        if (index < 0 || index >= tickCount) {
+
+            throw new IndexOutOfBoundsException(
+                    "Invalid tick index: " + index
+            );
+        }
+
+        // Obtain the allocated memory.
+        MemorySegment memory = getMemorySegment();
+
+        long recordSize = TickMemoryLayout.SIZE;
+
+        long offset;
+
+        try {
+
+            offset = Math.multiplyExact(
+                    index,
+                    recordSize
+            );
+
+        } catch (ArithmeticException e) {
+
+            throw new IndexOutOfBoundsException(
+                    "Tick memory offset overflow."
+            );
+        }
+
+        // Verify that the complete record lies inside memory.
+        if (memory.byteSize() < recordSize ||
+                offset > memory.byteSize() - recordSize) {
+
+            throw new IndexOutOfBoundsException(
+                    "Tick record exceeds memory boundaries."
+            );
+        }
+
+        // Return a bounded 40-byte view.
+        return memory.asSlice(offset, recordSize);
+    }
+
+
+    // ==================================================
+    // 4. READ MARKET TICK
+    // ==================================================
+
+    @Override
+    public MarketTick readTick(long index) {
+
+        // Obtain only the requested 40-byte record.
+        MemorySegment tickRecord = getReadableRecord(index);
+
+        try {
+
+            // Read timestamp.
+            long timestamp = (long)
+                    TickMemoryLayout.TIMESTAMP_HANDLE.get(
+                            tickRecord, 0L
+                    );
+
+            // Read bid price.
+            double bid = (double)
+                    TickMemoryLayout.BID_HANDLE.get(
+                            tickRecord, 0L
+                    );
+
+            // Read ask price.
+            double ask = (double)
+                    TickMemoryLayout.ASK_HANDLE.get(
+                            tickRecord, 0L
+                    );
+
+            // Read bid quantity.
+            long bidQty = (long)
+                    TickMemoryLayout.BID_QTY_HANDLE.get(
+                            tickRecord, 0L
+                    );
+
+            // Read ask quantity.
+            long askQty = (long)
+                    TickMemoryLayout.ASK_QTY_HANDLE.get(
+                            tickRecord, 0L
+                    );
+
+            // Return retrieved data as a Java record.
+            return new MarketTick(
+                    timestamp,
+                    bid,
+                    ask,
+                    bidQty,
+                    askQty
+            );
+
+        } catch (RuntimeException e) {
+
+            throw new IllegalStateException(
+                    "Failed to read market tick: " + index,
+                    e
+            );
+        }
+    }
+
+
+    // ==================================================
+    // 5. MARKET DATA VALIDATION
+    // ==================================================
 
     private void validateMarketData(
             double bid,
@@ -91,157 +248,34 @@ public class OffHeapTickStorage
                 !Double.isFinite(ask)) {
 
             throw new InvalidMarketDataException(
-                    "Bid and ask prices must be finite.");
+                    "Bid and ask prices must be finite."
+            );
         }
 
         if (bid <= 0 || ask <= 0 || ask < bid) {
+
             throw new InvalidMarketDataException(
-                    "Invalid bid/ask prices.");
+                    "Invalid bid/ask prices."
+            );
         }
 
         if (bidQty < 0 || askQty < 0) {
+
             throw new InvalidMarketDataException(
-                    "Market quantities cannot be negative.");
+                    "Market quantities cannot be negative."
+            );
         }
     }
 
-    @Override
-    public void readTick(long index) {
 
-        if (index < 0 || index >= tickCount) {
-            throw new IndexOutOfBoundsException(
-                    "Invalid tick index: " + index);
-        }
-
-        MemorySegment memory = getMemorySegment();
-
-        long offset = Math.multiplyExact(
-                index, TickMemoryLayout.SIZE);
-
-        try {
-            // Read values using the same layout-derived VarHandles.
-            long timestamp = (long)
-                    TickMemoryLayout.TIMESTAMP_HANDLE.get(
-                            memory, offset
-                    );
-
-            double bid = (double)
-                    TickMemoryLayout.BID_HANDLE.get(
-                            memory, offset
-                    );
-
-            double ask = (double)
-                    TickMemoryLayout.ASK_HANDLE.get(
-                            memory, offset
-                    );
-
-            long bidQty = (long)
-                    TickMemoryLayout.BID_QTY_HANDLE.get(
-                            memory, offset
-                    );
-
-            long askQty = (long)
-                    TickMemoryLayout.ASK_QTY_HANDLE.get(
-                            memory, offset
-                    );
-
-            System.out.println("\nTick: " + index);
-            System.out.println("Timestamp: " + timestamp);
-            System.out.println("Bid: " + bid);
-            System.out.println("Ask: " + ask);
-            System.out.println("Bid Quantity: " + bidQty);
-            System.out.println("Ask Quantity: " + askQty);
-
-
-        } catch (RuntimeException e) {
-            throw new IllegalStateException(
-                    "Failed to read market tick: " + index, e);
-        }
-    }
-
-    @Override
-    public void displayAllTicks() {
-
-        MemorySegment memory = getMemorySegment();
-
-        System.out.println();
-        System.out.println("=============== OFF-HEAP TICK DATA ===============");
-
-        System.out.printf(
-                Locale.US,
-                "%-5s %-16s %-12s %-12s %-12s %-12s%n",
-                "Index",
-                "Timestamp",
-                "Bid",
-                "Ask",
-                "Bid Qty",
-                "Ask Qty"
-        );
-
-        System.out.println(
-                "---------------------------------------------------------------"
-        );
-
-        for (long index = 0; index < tickCount; index++) {
-
-            long offset = Math.multiplyExact(index, TickMemoryLayout.SIZE);
-
-            try {
-                long timestamp = (long)
-                        TickMemoryLayout.TIMESTAMP_HANDLE.get(
-                                memory, offset
-                        );
-
-                double bid = (double)
-                        TickMemoryLayout.BID_HANDLE.get(
-                                memory, offset
-                        );
-
-                double ask = (double)
-                        TickMemoryLayout.ASK_HANDLE.get(
-                                memory, offset
-                        );
-
-                long bidQty = (long)
-                        TickMemoryLayout.BID_QTY_HANDLE.get(
-                                memory, offset
-                        );
-
-                long askQty = (long)
-                        TickMemoryLayout.ASK_QTY_HANDLE.get(
-                                memory, offset
-                        );
-
-                System.out.printf(
-                        Locale.US,
-                        "%-5d %-16d %-12.2f %-12.2f %-12d %-12d%n",
-                        index,
-                        timestamp,
-                        bid,
-                        ask,
-                        bidQty,
-                        askQty
-                );
-
-            } catch (RuntimeException e) {
-                throw new IllegalStateException(
-                        "Failed to display tick at index " + index,
-                        e
-                );
-            }
-        }
-
-        System.out.println(
-                "---------------------------------------------------------------"
-        );
-
-        System.out.println("Total ticks displayed: " + tickCount);
-    }
+    // ==================================================
+    // 6. GET TICK COUNT
+    // ==================================================
 
     @Override
     public long getTickCount() {
+
         return tickCount;
     }
-
 
 }
