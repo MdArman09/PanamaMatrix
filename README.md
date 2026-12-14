@@ -1,3 +1,4 @@
+ main
 # PanamaMatrix – Off-Heap Quantitative Pricing Engine
 
 **Domain:** Quantitative Finance and High-Performance Computing (HPC)  
@@ -576,3 +577,5 @@ Status convention: `Planned` → `In Progress` → `Implemented` → `Tested`
 | Financial Greeks (`Delta`, `Gamma`, `Vega`, `Theta`) | `Planned` | Final Greeks scope pending confirmation |
 | Generational ZGC Tuning & JFR Profiling | `Planned` | Not yet configured or profiled |
 | CLI & Latency/Throughput Report | `Planned` | Application implementation not yet started |
+
+
