@@ -1,25 +1,139 @@
 
-import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+
 import Exception.BufferFullException;
 import Exception.InvalidMarketDataException;
-import java.util.Locale;
-
 
 public class OffHeapTickStorage
         extends OffHeapMemoryAllocation
         implements TickStorage {
 
-    // Maximum number of records allowed by this implementation.
-    private static final long MAX_TICKS = 1_000_000L;
+    private static final long TICK_SIZE = TickMemoryLayout.SIZE;
 
-    // Tracks successfully inserted records.
-    private long tickCount = 0;
+    /*
+     * Zero means use the entire available MemorySegment.
+     *
+     * A positive value limits the number of retained records.
+     * This is useful for testing circular-buffer behaviour.
+     */
+    private final long maximumRetainedTicks;
+
+    // Actual ring-buffer capacity.
+    private long capacity = 0;
+
+    // Number of records currently retained.
+    private long storedTickCount = 0;
+
+    // Total successfully inserted records since startup.
+    private long totalTicksWritten = 0;
 
 
     // ==================================================
-    // 1. INSERT MARKET TICK
+    // CONSTRUCTORS
+    // ==================================================
+
+    public OffHeapTickStorage() {
+        this(0);
+    }
+
+    public OffHeapTickStorage(long maximumRetainedTicks) {
+
+        if (maximumRetainedTicks < 0) {
+            throw new IllegalArgumentException(
+                    "Retention capacity cannot be negative."
+            );
+        }
+
+        this.maximumRetainedTicks = maximumRetainedTicks;
+    }
+
+
+    // ==================================================
+    // 1. ALLOCATE MEMORY AND INITIALIZE CAPACITY
+    // ==================================================
+
+    @Override
+    public void allocateMemory() {
+
+        super.allocateMemory();
+
+        try {
+
+            MemorySegment memory = getMemorySegment();
+
+            // Calculate how many complete 40-byte records fit.
+            long physicalCapacity = memory.byteSize() / TICK_SIZE;
+
+            if (physicalCapacity <= 0) {
+                throw new IllegalStateException(
+                        "Allocated memory cannot hold a complete tick."
+                );
+            }
+
+            // Use either the full physical capacity or
+            // the explicitly requested retention capacity.
+            if (maximumRetainedTicks == 0) {
+
+                capacity = physicalCapacity;
+
+            } else {
+
+                if (maximumRetainedTicks > physicalCapacity) {
+                    throw new IllegalArgumentException(
+                            "Requested retention capacity exceeds "
+                                    + "physical memory capacity."
+                    );
+                }
+
+                capacity = maximumRetainedTicks;
+            }
+
+           //ring buffer configuration
+
+
+            System.out.println(
+                    "Allocated native memory: "
+                            + memory.byteSize()
+                            + " bytes"
+            );
+
+            System.out.println(
+                    "Tick record size: " + TICK_SIZE + " bytes"
+            );
+
+            System.out.println(
+                    "Physical record capacity: " + physicalCapacity
+            );
+
+            System.out.println(
+                    "Active retention capacity: " + capacity
+            );
+
+            System.out.println(
+                    "Total memory usable by ring buffer: "
+                            + (capacity * TICK_SIZE)
+                            + " bytes"
+            );
+
+            System.out.println("================================================");
+
+        } catch (RuntimeException e) {
+
+            // Do not retain an allocated Arena if capacity
+            // initialization fails.
+            try {
+                super.close();
+            } catch (RuntimeException closeError) {
+                e.addSuppressed(closeError);
+            }
+
+            throw e;
+        }
+    }
+
+
+    // ==================================================
+    // 2. INSERT MARKET TICK
     // ==================================================
 
     @Override
@@ -30,23 +144,25 @@ public class OffHeapTickStorage
             long bidQty,
             long askQty) {
 
-        // Validate input before writing anything.
         validateMarketData(bid, ask, bidQty, askQty);
 
-        // Check configured record capacity.
-        if (tickCount >= MAX_TICKS) {
-            throw new BufferFullException(
-                    "Maximum tick capacity reached."
+        if (capacity <= 0) {
+            throw new IllegalStateException(
+                    "Allocate memory before inserting ticks."
             );
         }
 
-        // Obtain a bounded slice for the next record.
+        if (totalTicksWritten == Long.MAX_VALUE) {
+            throw new IllegalStateException(
+                    "Tick sequence counter has reached its maximum."
+            );
+        }
+
+        // Get the next slot, wrapping to the first slot
+        // when the buffer becomes full.
         MemorySegment tickRecord = getNextWritableRecord();
 
         try {
-
-            // Write fields using layout-derived VarHandles.
-            // Each VarHandle knows its field's internal offset.
 
             TickMemoryLayout.TIMESTAMP_HANDLE.set(
                     tickRecord, 0L, timestamp
@@ -68,154 +184,115 @@ public class OffHeapTickStorage
                     tickRecord, 0L, askQty
             );
 
-            // Increment only after all fields are written.
-            tickCount++;
+            // Update metadata only after successful insertion.
+            totalTicksWritten++;
+
+            if (storedTickCount < capacity) {
+                storedTickCount++;
+            }
 
         } catch (RuntimeException e) {
 
             throw new IllegalStateException(
-                    "Failed to insert market tick at index "
-                            + tickCount,
+                    "Failed to insert market tick.",
                     e
             );
         }
     }
 
 
-    // ==================================================
-    // 2. GET NEXT WRITABLE RECORD
-    // ==================================================
+
+    //  GET NEXT WRITABLE MEMORY SLOT
 
     private MemorySegment getNextWritableRecord() {
 
-        // Obtain the complete allocated memory.
         MemorySegment memory = getMemorySegment();
 
-        long recordSize = TickMemoryLayout.SIZE;
+        // Calculate physical ring-buffer position.
+        long slot = totalTicksWritten % capacity;
 
-        long offset;
+        long offset = Math.multiplyExact(slot, TICK_SIZE);
 
-        try {
-
-            // Calculate the starting position of the next record.
-            offset = Math.multiplyExact(
-                    tickCount,
-                    recordSize
-            );
-
-        } catch (ArithmeticException e) {
-
-            throw new BufferFullException(
-                    "Tick memory offset overflow."
-            );
-        }
-
-        // Ensure that the complete record fits in memory.
-        if (memory.byteSize() < recordSize ||
-                offset > memory.byteSize() - recordSize) {
-
-            throw new BufferFullException(
-                    "Off-heap tick buffer is full."
-            );
-        }
-
-        // Return a bounded view of exactly 40 bytes.
-        return memory.asSlice(offset, recordSize);
+        // Return exactly one 40-byte record.
+        return memory.asSlice(offset, TICK_SIZE);
     }
 
 
-    // ==================================================
-    // 3. GET READABLE RECORD
-    // ==================================================
+    // GET READABLE MEMORY SLOT
+
 
     private MemorySegment getReadableRecord(long index) {
 
-        // Validate the requested record index.
-        if (index < 0 || index >= tickCount) {
+        if (index < 0 || index >= storedTickCount) {
 
             throw new IndexOutOfBoundsException(
                     "Invalid tick index: " + index
+                            + ". Available retained ticks: "
+                            + storedTickCount
             );
         }
 
-        // Obtain the allocated memory.
         MemorySegment memory = getMemorySegment();
 
-        long recordSize = TickMemoryLayout.SIZE;
+        /*
+         * Logical index zero represents the oldest retained tick.
+         *
+         * The physical position is calculated using its
+         * original insertion sequence.
+         */
 
-        long offset;
+        long oldestSequence =
+                totalTicksWritten - storedTickCount;
 
-        try {
+        long requestedSequence = Math.addExact(
+                oldestSequence,
+                index
+        );
 
-            offset = Math.multiplyExact(
-                    index,
-                    recordSize
-            );
+        long slot = requestedSequence % capacity;
 
-        } catch (ArithmeticException e) {
+        long offset = Math.multiplyExact(slot, TICK_SIZE);
 
-            throw new IndexOutOfBoundsException(
-                    "Tick memory offset overflow."
-            );
-        }
-
-        // Verify that the complete record lies inside memory.
-        if (memory.byteSize() < recordSize ||
-                offset > memory.byteSize() - recordSize) {
-
-            throw new IndexOutOfBoundsException(
-                    "Tick record exceeds memory boundaries."
-            );
-        }
-
-        // Return a bounded 40-byte view.
-        return memory.asSlice(offset, recordSize);
+        return memory.asSlice(offset, TICK_SIZE);
     }
 
 
     // ==================================================
-    // 4. READ MARKET TICK
+    // 5. READ MARKET TICK
     // ==================================================
 
     @Override
     public MarketTick readTick(long index) {
 
-        // Obtain only the requested 40-byte record.
         MemorySegment tickRecord = getReadableRecord(index);
 
         try {
 
-            // Read timestamp.
             long timestamp = (long)
                     TickMemoryLayout.TIMESTAMP_HANDLE.get(
                             tickRecord, 0L
                     );
 
-            // Read bid price.
             double bid = (double)
                     TickMemoryLayout.BID_HANDLE.get(
                             tickRecord, 0L
                     );
 
-            // Read ask price.
             double ask = (double)
                     TickMemoryLayout.ASK_HANDLE.get(
                             tickRecord, 0L
                     );
 
-            // Read bid quantity.
             long bidQty = (long)
                     TickMemoryLayout.BID_QTY_HANDLE.get(
                             tickRecord, 0L
                     );
 
-            // Read ask quantity.
             long askQty = (long)
                     TickMemoryLayout.ASK_QTY_HANDLE.get(
                             tickRecord, 0L
                     );
 
-            // Return retrieved data as a Java record.
             return new MarketTick(
                     timestamp,
                     bid,
@@ -227,7 +304,7 @@ public class OffHeapTickStorage
         } catch (RuntimeException e) {
 
             throw new IllegalStateException(
-                    "Failed to read market tick: " + index,
+                    "Failed to read market tick at index " + index,
                     e
             );
         }
@@ -235,7 +312,7 @@ public class OffHeapTickStorage
 
 
     // ==================================================
-    // 5. MARKET DATA VALIDATION
+    // 6. MARKET DATA VALIDATION
     // ==================================================
 
     private void validateMarketData(
@@ -269,13 +346,38 @@ public class OffHeapTickStorage
 
 
     // ==================================================
-    // 6. GET TICK COUNT
+    // 7. GET CURRENTLY RETAINED TICK COUNT
     // ==================================================
 
     @Override
     public long getTickCount() {
-
-        return tickCount;
+        return storedTickCount;
     }
 
+
+    // ==================================================
+    // 8. GET TOTAL INSERTED TICK COUNT
+    // ==================================================
+
+    @Override
+    public long getTotalTicksWritten() {
+        return totalTicksWritten;
+    }
+
+
+    // ==================================================
+    // 9. GET RING BUFFER CAPACITY
+    // ==================================================
+
+    @Override
+    public long getCapacity() {
+
+        if (capacity <= 0) {
+            throw new IllegalStateException(
+                    "Memory has not been allocated."
+            );
+        }
+
+        return capacity;
+    }
 }

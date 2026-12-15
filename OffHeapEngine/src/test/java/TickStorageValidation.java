@@ -1,143 +1,107 @@
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.util.List;
 
 import Exception.InvalidMarketDataException;
 import Exception.MemoryNotAllocatedException;
 
 /**
- * Standalone validation runner for the current off-heap tick storage.
+ * Validates the off-heap tick storage implementation.
  *
- * Place this file in src/test/java and run its main() method from IntelliJ.
- * It assumes the application's classes are in the default package, as in
- * the source files previously shared, and custom exceptions are in package
- * Exception.
+ * Tests:
+ * 1. Formal memory layout.
+ * 2. Invalid market data.
+ * 3. High-volume tick insertion.
+ * 4. Circular-buffer memory reuse.
+ * 5. First and last retained records.
+ * 6. Data consistency.
+ * 7. Invalid indexes.
+ * 8. Physical memory boundaries.
+ * 9. Memory lifecycle.
  */
 public class TickStorageValidation {
 
+    private static final long TOTAL_TICKS = 10_000;
+
+    /*
+     * Smaller logical capacity forces wraparound.
+     *
+     * Actual allocated native memory remains unchanged.
+     */
+    private static final long TEST_CAPACITY = 4_096;
+
+
     public static void main(String[] args) {
 
-        OffHeapTickStorage storage = new OffHeapTickStorage();
+        OffHeapTickStorage storage =
+                new OffHeapTickStorage(TEST_CAPACITY);
 
-        List<MarketTick> expectedTicks = createTestTicks();
-
-        boolean allocationAttempted = false;
+        System.out.println(
+                "\n========== OFF-HEAP STORAGE VALIDATION =========="
+        );
 
         try {
 
+            // TEST 1: Validate the formal memory layout.
             validateMemoryLayout();
 
-            allocationAttempted = true;
+            // Allocate native memory.
             storage.allocateMemory();
 
-            // Empty storage must not allow access to tick zero.
+            // Verify initial empty storage behaviour.
             expectThrows(
                     IndexOutOfBoundsException.class,
                     () -> storage.readTick(0),
                     "Reading from empty storage"
             );
 
+            // TEST 2: Validate invalid market data.
             validateInvalidMarketData(storage);
 
-            // Insert the same ten manually defined ticks used by PricingEngine.
-            for (MarketTick tick : expectedTicks) {
+            // TEST 3: Insert 10,000 generated ticks.
+            validateHighVolumeInsertion(storage);
 
-                storage.insertTick(
-                        tick.timestamp(),
-                        tick.bid(),
-                        tick.ask(),
-                        tick.bidQty(),
-                        tick.askQty()
-                );
-            }
+            // TEST 4: Validate capacity and circular reuse.
+            validateCircularBuffer(storage);
 
-            assertLong(
-                    expectedTicks.size(),
-                    storage.getTickCount(),
-                    "Tick count after insertion"
-            );
+            // TEST 5: Validate first and last retained records.
+            validateFirstAndLastRecords(storage);
 
-            validateFirstAndLastRecords(storage, expectedTicks);
+            // TEST 6: Validate all retained records.
+            validateAllRecords(storage);
 
-            validateAllRecords(storage, expectedTicks);
-
+            // TEST 7: Validate invalid indexes.
             validateInvalidIndexes(storage);
 
+            // TEST 8: Validate physical memory boundaries.
             validateRecordBoundaries();
 
         } finally {
 
-            // Always attempt cleanup, including when an assertion fails.
+            // Release native memory regardless of test outcome.
             storage.close();
         }
 
-        // After close, a previously valid index must no longer be readable.
-        if (allocationAttempted) {
-
-            expectThrows(
-                    MemoryNotAllocatedException.class,
-                    () -> storage.readTick(0),
-                    "Reading after Arena closure"
-            );
-        }
-
-        System.out.println("\n========================================");
-
-        System.out.println(
-                "ALL TICK STORAGE VALIDATION TESTS PASSED"
+        // TEST 9: Verify access after memory release.
+        expectThrows(
+                MemoryNotAllocatedException.class,
+                () -> storage.readTick(0),
+                "Reading after Arena closure"
         );
 
-        System.out.println("========================================");
+        System.out.println("\n============================================");
+        System.out.println("ALL OFF-HEAP STORAGE TESTS PASSED");
+        System.out.println("============================================");
     }
 
-    // ==================================================
-    // TEST DATA
-    // ==================================================
-
-    private static List<MarketTick> createTestTicks() {
-
-        return List.of(
-
-                new MarketTick(
-                        1733900000000L, 2450.50, 2451.00, 1000, 1200),
-
-                new MarketTick(
-                        1733900001000L, 2451.00, 2451.50, 1500, 900),
-
-                new MarketTick(
-                        1733900002000L, 2451.25, 2451.75, 1200, 1100),
-
-                new MarketTick(
-                        1733900003000L, 2452.00, 2452.50, 1800, 1400),
-
-                new MarketTick(
-                        1733900004000L, 2451.75, 2452.25, 900, 1000),
-
-                new MarketTick(
-                        1733900005000L, 2452.50, 2453.00, 2000, 1700),
-
-                new MarketTick(
-                        1733900006000L, 2453.00, 2453.50, 1600, 1500),
-
-                new MarketTick(
-                        1733900007000L, 2452.75, 2453.25, 1300, 1250),
-
-                new MarketTick(
-                        1733900008000L, 2453.50, 2454.00, 2200, 1900),
-
-                new MarketTick(
-                        1733900009000L, 2454.00, 2454.50, 2500, 2100)
-        );
-    }
 
     // ==================================================
-    // 1. MEMORY LAYOUT VALIDATION
+    // TEST 1: MEMORY LAYOUT
     // ==================================================
 
     private static void validateMemoryLayout() {
 
-        System.out.println("\n--- MEMORY LAYOUT VALIDATION ---");
+        System.out.println("\n--- TEST 1: MEMORY LAYOUT ---");
 
         assertLong(
                 40,
@@ -182,160 +146,296 @@ public class TickStorageValidation {
         );
 
         System.out.println(
-                "[PASS] All five fields fit inside the 40-byte record."
+                "[PASS] Complete 40-byte record layout verified."
         );
     }
 
+
     private static void validateFieldOffset(
-            String fieldName,
-            long actualOffset,
-            long expectedOffset) {
+            String name,
+            long actual,
+            long expected) {
 
-        assertLong(
-                expectedOffset,
-                actualOffset,
-                fieldName + " offset"
-        );
+        assertLong(expected, actual, name + " offset");
 
-        long fieldSize = 8;
-
-        if (actualOffset < 0 ||
-                actualOffset + fieldSize > TickMemoryLayout.SIZE) {
+        if (actual < 0 ||
+                actual + 8 > TickMemoryLayout.SIZE) {
 
             throw new AssertionError(
-                    fieldName + " exceeds the tick record boundary."
+                    name + " exceeds the tick record boundary."
             );
         }
     }
 
+
     // ==================================================
-    // 2. INVALID MARKET DATA VALIDATION
+    // TEST 2: INVALID MARKET DATA
     // ==================================================
 
     private static void validateInvalidMarketData(
             OffHeapTickStorage storage) {
 
-        System.out.println("\n--- INVALID MARKET DATA TESTS ---");
+        System.out.println("\n--- TEST 2: INVALID MARKET DATA ---");
 
         expectThrows(
                 InvalidMarketDataException.class,
                 () -> storage.insertTick(
-                        123L, Double.NaN, 100.0, 100, 100),
-                "Rejecting NaN bid price"
+                        123L,
+                        Double.NaN,
+                        100.0,
+                        100,
+                        100
+                ),
+                "Rejecting NaN bid"
         );
 
         expectThrows(
                 InvalidMarketDataException.class,
                 () -> storage.insertTick(
-                        123L, 105.0, 100.0, 100, 100),
-                "Rejecting ask price below bid price"
+                        123L,
+                        105.0,
+                        100.0,
+                        100,
+                        100
+                ),
+                "Rejecting ask below bid"
         );
 
         expectThrows(
                 InvalidMarketDataException.class,
                 () -> storage.insertTick(
-                        123L, 100.0, 101.0, -1, 100),
+                        123L,
+                        100.0,
+                        101.0,
+                        -1,
+                        100
+                ),
                 "Rejecting negative quantity"
         );
 
         assertLong(
                 0,
                 storage.getTickCount(),
-                "Invalid data does not increase tick count"
+                "Retained count after invalid insertions"
+        );
+
+        assertLong(
+                0,
+                storage.getTotalTicksWritten(),
+                "Total count after invalid insertions"
         );
     }
 
+
     // ==================================================
-    // 3. FIRST AND LAST RECORD VERIFICATION
+    // TEST 3: HIGH-VOLUME INSERTION
+    // ==================================================
+
+    private static void validateHighVolumeInsertion(
+            OffHeapTickStorage storage) {
+
+        System.out.println("\n--- TEST 3: HIGH-VOLUME INSERTION ---");
+
+        long startTime = System.nanoTime();
+
+        DummyTickGenerator.insertTicks(
+                storage,
+                TOTAL_TICKS
+        );
+
+        long elapsedNanos = System.nanoTime() - startTime;
+
+        assertLong(
+                TOTAL_TICKS,
+                storage.getTotalTicksWritten(),
+                "Total successfully inserted ticks"
+        );
+
+        System.out.println(
+                "Inserted ticks: " + TOTAL_TICKS
+        );
+
+        System.out.printf(
+                "Insertion time: %.3f ms%n",
+                elapsedNanos / 1_000_000.0
+        );
+
+        if (elapsedNanos > 0) {
+
+            double throughput =
+                    TOTAL_TICKS / (elapsedNanos / 1_000_000_000.0);
+
+            System.out.printf(
+                    "Insertion throughput: %.2f ticks/second%n",
+                    throughput
+            );
+        }
+    }
+
+
+    // ==================================================
+    // TEST 4: CIRCULAR BUFFER VERIFICATION
+    // ==================================================
+
+    private static void validateCircularBuffer(
+            OffHeapTickStorage storage) {
+
+        System.out.println("\n--- TEST 4: CIRCULAR BUFFER ---");
+
+        assertLong(
+                TEST_CAPACITY,
+                storage.getCapacity(),
+                "Ring buffer capacity"
+        );
+
+        assertLong(
+                TEST_CAPACITY,
+                storage.getTickCount(),
+                "Currently retained records"
+        );
+
+        assertLong(
+                TOTAL_TICKS,
+                storage.getTotalTicksWritten(),
+                "Total insertion sequence count"
+        );
+
+        long expectedOldestSequence =
+                TOTAL_TICKS - TEST_CAPACITY;
+
+        assertLong(
+                expectedOldestSequence,
+                5904,
+                "Expected oldest sequence"
+        );
+
+        System.out.println(
+                "Oldest retained sequence: "
+                        + expectedOldestSequence
+        );
+
+        System.out.println(
+                "Newest retained sequence: "
+                        + (TOTAL_TICKS - 1)
+        );
+
+        System.out.println(
+                "[PASS] Circular-buffer wraparound verified."
+        );
+    }
+
+
+    // ==================================================
+    // TEST 5: FIRST AND LAST RECORDS
     // ==================================================
 
     private static void validateFirstAndLastRecords(
-            OffHeapTickStorage storage,
-            List<MarketTick> expectedTicks) {
+            OffHeapTickStorage storage) {
 
-        System.out.println("\n--- FIRST AND LAST RECORD TESTS ---");
+        System.out.println("\n--- TEST 5: FIRST AND LAST RECORDS ---");
+
+        long oldestSequence =
+                storage.getTotalTicksWritten()
+                        - storage.getTickCount();
+
+        MarketTick expectedFirst =
+                DummyTickGenerator.createTick(oldestSequence);
+
+        MarketTick actualFirst =
+                storage.readTick(0);
 
         assertTickEquals(
-                expectedTicks.get(0),
-                storage.readTick(0),
-                "First tick"
+                expectedFirst,
+                actualFirst,
+                "Oldest retained tick"
         );
 
-        long lastIndex = expectedTicks.size() - 1L;
+
+        long lastIndex = storage.getTickCount() - 1;
+
+        MarketTick expectedLast =
+                DummyTickGenerator.createTick(
+                        TOTAL_TICKS - 1
+                );
+
+        MarketTick actualLast =
+                storage.readTick(lastIndex);
 
         assertTickEquals(
-                expectedTicks.get(expectedTicks.size() - 1),
-                storage.readTick(lastIndex),
-                "Last tick"
-        );
-
-        long lastStart = lastIndex * TickMemoryLayout.SIZE;
-
-        long lastEndExclusive =
-                lastStart + TickMemoryLayout.SIZE;
-
-        assertLong(
-                360,
-                lastStart,
-                "Last record starting byte"
-        );
-
-        assertLong(
-                400,
-                lastEndExclusive,
-                "Last record ending boundary (exclusive)"
+                expectedLast,
+                actualLast,
+                "Newest retained tick"
         );
     }
 
+
     // ==================================================
-    // 4. DATA CONSISTENCY VERIFICATION
+    // TEST 6: ALL RETAINED RECORDS
     // ==================================================
 
     private static void validateAllRecords(
-            OffHeapTickStorage storage,
-            List<MarketTick> expectedTicks) {
+            OffHeapTickStorage storage) {
 
-        System.out.println("\n--- DATA CONSISTENCY TEST ---");
+        System.out.println("\n--- TEST 6: DATA CONSISTENCY ---");
 
-        for (int i = 0; i < expectedTicks.size(); i++) {
+        long oldestSequence =
+                storage.getTotalTicksWritten()
+                        - storage.getTickCount();
 
-            MarketTick expected = expectedTicks.get(i);
+        long previousTimestamp = Long.MIN_VALUE;
 
-            MarketTick actual = storage.readTick(i);
+        for (long index = 0;
+             index < storage.getTickCount();
+             index++) {
 
-            assertTickEquals(
-                    expected,
-                    actual,
-                    "Tick at index " + i
-            );
+            long expectedSequence = oldestSequence + index;
+
+            MarketTick expected =
+                    DummyTickGenerator.createTick(
+                            expectedSequence
+                    );
+
+            MarketTick actual = storage.readTick(index);
+
+            if (!expected.equals(actual)) {
+
+                throw new AssertionError(
+                        "Data mismatch at logical index " + index
+                                + ". Expected: " + expected
+                                + ". Actual: " + actual
+                );
+            }
+
+            if (actual.timestamp() <= previousTimestamp) {
+
+                throw new AssertionError(
+                        "Chronological order violation at index "
+                                + index
+                );
+            }
+
+            previousTimestamp = actual.timestamp();
         }
+
+        System.out.println(
+                "[PASS] All " + storage.getTickCount()
+                        + " retained records verified."
+        );
+
+        System.out.println(
+                "[PASS] Chronological order preserved."
+        );
     }
 
-    private static void assertTickEquals(
-            MarketTick expected,
-            MarketTick actual,
-            String description) {
-
-        if (!expected.equals(actual)) {
-
-            throw new AssertionError(
-                    description
-                            + " mismatch.\nExpected: " + expected
-                            + "\nActual: " + actual
-            );
-        }
-
-        System.out.println("[PASS] " + description);
-    }
 
     // ==================================================
-    // 5. INVALID INDEX VERIFICATION
+    // TEST 7: INVALID INDEXES
     // ==================================================
 
     private static void validateInvalidIndexes(
             OffHeapTickStorage storage) {
 
-        System.out.println("\n--- INVALID INDEX TESTS ---");
+        System.out.println("\n--- TEST 7: INVALID INDEXES ---");
 
         expectThrows(
                 IndexOutOfBoundsException.class,
@@ -346,30 +446,32 @@ public class TickStorageValidation {
         expectThrows(
                 IndexOutOfBoundsException.class,
                 () -> storage.readTick(storage.getTickCount()),
-                "Index equal to tick count"
+                "Index equal to retained count"
         );
 
         expectThrows(
                 IndexOutOfBoundsException.class,
                 () -> storage.readTick(Long.MAX_VALUE),
-                "Very large tick index"
+                "Extremely large index"
         );
     }
 
+
     // ==================================================
-    // 6. RECORD BOUNDARY VERIFICATION
+    // TEST 8: PHYSICAL MEMORY BOUNDARIES
     // ==================================================
 
     private static void validateRecordBoundaries() {
 
-        System.out.println("\n--- RECORD BOUNDARY TEST ---");
+        System.out.println("\n--- TEST 8: MEMORY BOUNDARIES ---");
 
         /*
-         * A 39-byte segment cannot accommodate the final
-         * 8-byte field beginning at offset 32.
+         * Allocate 39 bytes instead of 40.
          *
-         * Required bytes: 32 to 39.
-         * Available bytes: 0 to 38.
+         * Ask quantity starts at byte 32 and requires
+         * bytes 32 through 39.
+         *
+         * A 39-byte segment only contains bytes 0 through 38.
          */
 
         try (Arena testArena = Arena.ofConfined()) {
@@ -382,23 +484,34 @@ public class TickStorageValidation {
             expectThrows(
                     IndexOutOfBoundsException.class,
                     () -> TickMemoryLayout.ASK_QTY_HANDLE.get(
-                            shortRecord, 0L
+                            shortRecord,
+                            0L
                     ),
-                    "Rejecting read beyond a 39-byte record"
+                    "Rejecting out-of-bound read"
             );
 
             expectThrows(
                     IndexOutOfBoundsException.class,
                     () -> TickMemoryLayout.ASK_QTY_HANDLE.set(
-                            shortRecord, 0L, 100L
+                            shortRecord,
+                            0L,
+                            100L
                     ),
-                    "Rejecting write beyond a 39-byte record"
+                    "Rejecting out-of-bound write"
             );
         }
     }
 
+
     // ==================================================
-    // 7. GENERIC VALIDATION HELPERS
+    // TEST 9: VALIDATION AFTER MEMORY RELEASE
+    // ==================================================
+
+    // Executed in main() after storage.close().
+
+
+    // ==================================================
+    // GENERIC ASSERTION METHODS
     // ==================================================
 
     private static void assertLong(
@@ -420,6 +533,25 @@ public class TickStorageValidation {
                 "[PASS] " + description + ": " + actual
         );
     }
+
+
+    private static void assertTickEquals(
+            MarketTick expected,
+            MarketTick actual,
+            String description) {
+
+        if (!expected.equals(actual)) {
+
+            throw new AssertionError(
+                    description
+                            + " mismatch.\nExpected: " + expected
+                            + "\nActual: " + actual
+            );
+        }
+
+        System.out.println("[PASS] " + description);
+    }
+
 
     private static void expectThrows(
             Class<? extends RuntimeException> expectedType,
@@ -447,7 +579,7 @@ public class TickStorageValidation {
                     description
                             + " expected "
                             + expectedType.getSimpleName()
-                            + " but got "
+                            + " but received "
                             + actual.getClass().getSimpleName(),
                     actual
             );
