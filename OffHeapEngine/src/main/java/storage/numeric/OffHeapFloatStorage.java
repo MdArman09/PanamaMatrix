@@ -1,6 +1,6 @@
-package storage;
+package storage.numeric;
 
-
+import java.util.Optional;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
@@ -303,6 +303,45 @@ public class OffHeapFloatStorage {
         }
     }
 
+    private StoredMarketData readPhysicalSequence(long sequence) {
+
+        long slot = sequence % capacity;
+
+        long timestamp = timestamps.getAtIndex(
+                ValueLayout.JAVA_LONG,
+                slot
+        );
+
+        float bid = bids.getAtIndex(
+                ValueLayout.JAVA_FLOAT,
+                slot
+        );
+
+        float ask = asks.getAtIndex(
+                ValueLayout.JAVA_FLOAT,
+                slot
+        );
+
+        long bidQty = bidQuantities.getAtIndex(
+                ValueLayout.JAVA_LONG,
+                slot
+        );
+
+        long askQty = askQuantities.getAtIndex(
+                ValueLayout.JAVA_LONG,
+                slot
+        );
+
+        return new StoredMarketData(
+                sequence,
+                timestamp,
+                bid,
+                ask,
+                bidQty,
+                askQty
+        );
+    }
+
 
     // ==================================================
     // 3. READ BY CHRONOLOGICAL INDEX
@@ -319,67 +358,151 @@ public class OffHeapFloatStorage {
         if (logicalIndex < 0 || logicalIndex >= storedCount) {
             throw new IndexOutOfBoundsException(
                     "Invalid logical index: " + logicalIndex
-                            + ". Retained count: " + storedCount
             );
         }
 
-        // Calculate the oldest retained sequence.
-        long oldestSequence = totalWritten - storedCount;
-
-        // Translate logical index into original sequence.
-        long requestedSequence = Math.addExact(
-                oldestSequence,
+        long sequence = Math.addExact(
+                getOldestSequence(),
                 logicalIndex
         );
 
-        // Calculate its physical ring-buffer position.
-        long slot = requestedSequence % capacity;
-
-        try {
-
-            long timestamp = timestamps.getAtIndex(
-                    ValueLayout.JAVA_LONG,
-                    slot
-            );
-
-            float bid = bids.getAtIndex(
-                    ValueLayout.JAVA_FLOAT,
-                    slot
-            );
-
-            float ask = asks.getAtIndex(
-                    ValueLayout.JAVA_FLOAT,
-                    slot
-            );
-
-            long bidQty = bidQuantities.getAtIndex(
-                    ValueLayout.JAVA_LONG,
-                    slot
-            );
-
-            long askQty = askQuantities.getAtIndex(
-                    ValueLayout.JAVA_LONG,
-                    slot
-            );
-
-            return new StoredMarketData(
-                    timestamp,
-                    bid,
-                    ask,
-                    bidQty,
-                    askQty
-            );
-
-        } catch (RuntimeException e) {
-
-            throw new IllegalStateException(
-                    "Failed to retrieve market data at index "
-                            + logicalIndex,
-                    e
-            );
-        }
+        return readPhysicalSequence(sequence);
     }
 
+    public Optional<StoredMarketData>readBySequence(long sequence){
+        ensureMemoryAlive();
+        if (sequence < 0 || sequence >= storedCount) {
+            throw new IllegalArgumentException("Sequnce number cannot be negative");
+        }
+        long oldestSequence= getOldestSequence();
+        // The requested record has already been overwritten.
+        if (sequence < oldestSequence) {
+
+            throw new IndexOutOfBoundsException(
+                    "Requested sequence has been overwritten. "
+                            + "Oldest available sequence: "
+                            + oldestSequence
+            );
+        }
+
+        // The requested record has not arrived yet.
+        if (sequence >= totalWritten) {
+            return Optional.empty();
+        }
+
+        // Retrieve the exact sequence from its physical slot.
+        return Optional.of(
+                readPhysicalSequence(sequence)
+        );
+    }
+
+    public Optional<MarketDataBatch> readContiguousBatch(
+            long firstSequence,
+            long maximumElements) {
+
+        ensureMemoryAlive();
+
+        if (firstSequence < 0) {
+            throw new IllegalArgumentException(
+                    "Sequence cannot be negative."
+            );
+        }
+
+        if (maximumElements <= 0) {
+            throw new IllegalArgumentException(
+                    "Batch size must be positive."
+            );
+        }
+
+        long oldestSequence = getOldestSequence();
+
+        if (firstSequence < oldestSequence) {
+            throw new IndexOutOfBoundsException(
+                    "Requested batch contains overwritten data. "
+                            + "Oldest available sequence: "
+                            + oldestSequence
+            );
+        }
+
+        // No observations are available from this sequence yet.
+        if (firstSequence >= totalWritten) {
+            return Optional.empty();
+        }
+
+        // Determine the physical starting slot.
+        long startSlot = firstSequence % capacity;
+
+        // Available records before the physical buffer wraps.
+        long elementsBeforeWrap = capacity - startSlot;
+
+        // Available records that have actually been written.
+        long availableElements = totalWritten - firstSequence;
+
+        /*
+         * Return the largest batch that:
+         * 1. Does not exceed the requested batch size.
+         * 2. Contains only inserted observations.
+         * 3. Does not cross the physical end of the circular buffer.
+         */
+        long batchCount = Math.min(
+                maximumElements,
+                Math.min(elementsBeforeWrap, availableElements)
+        );
+
+        // Calculate byte sizes and positions.
+        long timestampOffset =
+                Math.multiplyExact(startSlot, Long.BYTES);
+
+        long floatOffset =
+                Math.multiplyExact(startSlot, Float.BYTES);
+
+        long quantityOffset = timestampOffset;
+
+        long timestampBytes =
+                Math.multiplyExact(batchCount, Long.BYTES);
+
+        long floatBytes =
+                Math.multiplyExact(batchCount, Float.BYTES);
+
+        /*
+         * These are read-only bounded views.
+         * No new native memory is allocated.
+         * No data is copied.
+         */
+        MarketDataBatch batch = new MarketDataBatch(
+
+                firstSequence,
+
+                batchCount,
+
+                timestamps.asSlice(
+                        timestampOffset,
+                        timestampBytes
+                ).asReadOnly(),
+
+                bids.asSlice(
+                        floatOffset,
+                        floatBytes
+                ).asReadOnly(),
+
+                asks.asSlice(
+                        floatOffset,
+                        floatBytes
+                ).asReadOnly(),
+
+                bidQuantities.asSlice(
+                        quantityOffset,
+                        timestampBytes
+                ).asReadOnly(),
+
+                askQuantities.asSlice(
+                        quantityOffset,
+                        timestampBytes
+                ).asReadOnly()
+        );
+
+        return Optional.of(batch);
+    }
 
     // ==================================================
     // 4. FIND DATA BY TIMESTAMP

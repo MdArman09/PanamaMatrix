@@ -1,12 +1,8 @@
 package validation;
 
+import storage.numeric.OffHeapFloatStorage;
+import storage.numeric.StoredMarketData;
 
-import storage.OffHeapFloatStorage;
-import storage.StoredMarketData;
-
-/**
- * Creates deterministic synthetic market data for testing.
- */
 public final class DummyMarketDataGenerator {
 
     private static final long BASE_TIMESTAMP =
@@ -15,9 +11,9 @@ public final class DummyMarketDataGenerator {
     private DummyMarketDataGenerator() {
     }
 
-
     /**
-     * Generates and inserts multiple market observations.
+     * Generates new observations, starting from the storage's
+     * next available insertion sequence.
      */
     public static void generate(
             OffHeapFloatStorage storage,
@@ -31,11 +27,18 @@ public final class DummyMarketDataGenerator {
 
         if (count < 0) {
             throw new IllegalArgumentException(
-                    "Tick count cannot be negative."
+                    "Count cannot be negative."
             );
         }
 
-        for (long sequence = 0; sequence < count; sequence++) {
+        long firstSequence = storage.getTotalWritten();
+
+        for (long i = 0; i < count; i++) {
+
+            long sequence = Math.addExact(
+                    firstSequence,
+                    i
+            );
 
             StoredMarketData data = create(sequence);
 
@@ -49,35 +52,27 @@ public final class DummyMarketDataGenerator {
         }
     }
 
-
     /**
-     * Recreates the expected observation for a sequence.
+     * Creates a predictable observation for a given sequence.
      */
     public static StoredMarketData create(long sequence) {
 
-        if (sequence < 0) {
-            throw new IllegalArgumentException(
-                    "Sequence cannot be negative."
-            );
-        }
-
         long timestamp = timestampFor(sequence);
 
-        float bid =
-                2450.00f + (sequence % 10_000) * 0.01f;
+        float bid = 2450.00f
+                + (sequence % 10_000) * 0.01f;
 
-        float spread =
-                0.05f + (sequence % 5) * 0.01f;
+        float spread = 0.05f
+                + (sequence % 5) * 0.01f;
 
         float ask = bid + spread;
 
-        long bidQty =
-                100 + (sequence % 4901);
+        long bidQty = 100 + (sequence % 4901);
 
-        long askQty =
-                150 + (sequence % 4801);
+        long askQty = 150 + (sequence % 4801);
 
         return new StoredMarketData(
+                sequence,
                 timestamp,
                 bid,
                 ask,
@@ -85,7 +80,6 @@ public final class DummyMarketDataGenerator {
                 askQty
         );
     }
-
 
     public static long timestampFor(long sequence) {
 

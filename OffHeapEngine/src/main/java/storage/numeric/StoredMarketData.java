@@ -1,9 +1,10 @@
-package storage;
+package storage.numeric;
 
 
 
 
 public record StoredMarketData(
+        long sequence,
         long timestamp,
         float bid,
         float ask,

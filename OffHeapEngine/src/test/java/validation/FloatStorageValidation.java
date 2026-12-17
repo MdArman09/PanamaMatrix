@@ -3,8 +3,8 @@ package validation;
 
 import memory.OffHeapMemoryAllocation;
 
-import storage.OffHeapFloatStorage;
-import storage.StoredMarketData;
+import storage.numeric.OffHeapFloatStorage;
+import storage.numeric.StoredMarketData;
 
 
 

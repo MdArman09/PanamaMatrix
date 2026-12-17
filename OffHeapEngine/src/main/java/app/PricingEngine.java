@@ -2,7 +2,7 @@
 package app;
 
 import memory.OffHeapMemoryAllocation;
-import storage.OffHeapFloatStorage;
+import storage.numeric.OffHeapFloatStorage;
 
 public class PricingEngine {
 
