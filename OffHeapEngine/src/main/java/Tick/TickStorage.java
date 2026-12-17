@@ -1,3 +1,5 @@
+package Tick;
+
 public interface TickStorage extends AutoCloseable {
     void allocateMemory();
     void insertTick(

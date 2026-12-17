@@ -66,7 +66,7 @@ The application uses byte offsets to locate and access individual fields within 
 
 ### 3.3 Storing Market Ticks
 
-The `OffHeapTickStorage` class implements the insertion logic.
+The `Tick.OffHeapTickStorage` class implements the insertion logic.
 
 Market data is validated before being written into native memory.
 
@@ -122,25 +122,25 @@ The current implementation follows an interface-based design.
 
 | Class / Interface | Responsibility |
 |---|---|
-| `OffHeapMemoryAllocation` | Allocates and releases native memory and provides access to the MemorySegment |
-| `OffHeapTickStorage` | Stores, retrieves and displays market ticks |
-| `TickStorage` | Defines the operations exposed by the tick storage implementation |
-| `PricingEngine` | Main application entry point and execution coordinator |
+| `memory.OffHeapMemoryAllocation` | Allocates and releases native memory and provides access to the MemorySegment |
+| `Tick.OffHeapTickStorage` | Stores, retrieves and displays market ticks |
+| `Tick.TickStorage` | Defines the operations exposed by the tick storage implementation |
+| `app.PricingEngine` | Main application entry point and execution coordinator |
 
 ### Execution Flow
 
 ```text
-                  PricingEngine
+                  app.PricingEngine
                         |
                         |
-                   TickStorage
+                   Tick.TickStorage
                     Interface
                         |
                         |
-                OffHeapTickStorage
+                Tick.OffHeapTickStorage
                         |
                         |
-              OffHeapMemoryAllocation
+              memory.OffHeapMemoryAllocation
                         |
                         |
                       Arena

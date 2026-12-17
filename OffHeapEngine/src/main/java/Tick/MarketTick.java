@@ -1,3 +1,5 @@
+package Tick;
+
 public record MarketTick(
 
         long timestamp,
