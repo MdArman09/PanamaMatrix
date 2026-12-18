@@ -59,8 +59,8 @@ public class FloatStorageValidation {
 
             // Create float storage over the same allocation.
             storage = new OffHeapFloatStorage(
-                    allocation.getAllocatedSegment(),
-                    TEST_CAPACITY
+                    allocation.getAllocatedSegment()
+
             );
 
             // TEST 1: Configuration and memory verification.

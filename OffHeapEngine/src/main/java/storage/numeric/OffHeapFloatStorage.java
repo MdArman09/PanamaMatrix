@@ -22,6 +22,7 @@ public class OffHeapFloatStorage {
      */
 
     private static final long BYTES_PER_TICK=32l;
+    public static final double HIGH_WATERMARK=0.95d; // after 95 percent memory usage circular array comes in action
 
     private final MemorySegment backingMemory;
 
@@ -37,6 +38,18 @@ public class OffHeapFloatStorage {
 
     // Active retention capacity of the circular buffer.
     private final long capacity;
+
+
+    private final long highWatermarkCount;
+    private StorageState storageState = StorageState.APPENDING;
+
+    public enum StorageState {
+        APPENDING,
+        NEAR_CAPACITY,
+        CYCLIC_REUSE
+    }
+
+
 
     // Current valid observations.
     private long storedCount = 0;
@@ -54,19 +67,6 @@ public class OffHeapFloatStorage {
      */
     public OffHeapFloatStorage(MemorySegment memory) {
 
-        this(memory, 0);
-    }
-
-
-    /**
-     * @param memory allocated MemorySegment
-     * @param retentionCapacity optional logical capacity;
-     *                          zero means use physical capacity
-     */
-    public OffHeapFloatStorage(
-            MemorySegment memory,
-            long retentionCapacity) {
-
         if (memory == null) {
             throw new IllegalArgumentException(
                     "MemorySegment cannot be null."
@@ -75,75 +75,46 @@ public class OffHeapFloatStorage {
 
         if (!memory.scope().isAlive()) {
             throw new MemoryNotAllocatedException(
-                    "Cannot initialize storage using released memory."
-            );
-        }
-
-        if (retentionCapacity < 0) {
-            throw new IllegalArgumentException(
-                    "Retention capacity cannot be negative."
+                    "Memory has already been released."
             );
         }
 
         this.backingMemory = memory;
 
-        // Calculate how many complete 32-byte observations fit.
+        // Derive capacity from the complete allocated memory.
         this.physicalCapacity =
                 memory.byteSize() / BYTES_PER_TICK;
 
         if (physicalCapacity == 0) {
             throw new IllegalArgumentException(
-                    "Memory cannot hold one complete observation."
+                    "Insufficient memory for one observation."
             );
         }
 
-        if (retentionCapacity == 0) {
+        // No manually configured retention limit.
+        this.capacity = physicalCapacity;
 
-            this.capacity = physicalCapacity;
+        this.highWatermarkCount = Math.max(
+                1L,
+                (long) Math.ceil(capacity * HIGH_WATERMARK)
+        );
 
-        } else {
-
-            if (retentionCapacity > physicalCapacity) {
-                throw new IllegalArgumentException(
-                        "Requested retention capacity exceeds "
-                                + "physical memory capacity."
-                );
-            }
-
-            this.capacity = retentionCapacity;
-        }
-
-
-        // ==================================================
-        // CALCULATE FIVE REGION SIZES AND OFFSETS
-        // ==================================================
-
+        // Calculate memory region sizes.
         long timestampBytes =
                 Math.multiplyExact(capacity, Long.BYTES);
 
-        long floatRegionBytes =
+        long floatBytes =
                 Math.multiplyExact(capacity, Float.BYTES);
 
-        long quantityBytes =
-                Math.multiplyExact(capacity, Long.BYTES);
-
+        long quantityBytes = timestampBytes;
 
         long timestampOffset = 0L;
-
         long bidOffset = timestampBytes;
+        long askOffset = bidOffset + floatBytes;
+        long bidQtyOffset = askOffset + floatBytes;
+        long askQtyOffset = bidQtyOffset + quantityBytes;
 
-        long askOffset =
-                Math.addExact(bidOffset, floatRegionBytes);
-
-        long bidQtyOffset =
-                Math.addExact(askOffset, floatRegionBytes);
-
-        long askQtyOffset =
-                Math.addExact(bidQtyOffset, quantityBytes);
-
-        long requiredBytes =
-                Math.addExact(askQtyOffset, quantityBytes);
-
+        long requiredBytes = askQtyOffset + quantityBytes;
 
         if (requiredBytes > memory.byteSize()) {
             throw new IllegalStateException(
@@ -151,11 +122,7 @@ public class OffHeapFloatStorage {
             );
         }
 
-
-        // ==================================================
-        // CREATE SLICES OF THE SAME MEMORYSEGMENT
-        // ==================================================
-
+        // Create the five bounded memory regions.
         this.timestamps = memory.asSlice(
                 timestampOffset,
                 timestampBytes
@@ -163,12 +130,12 @@ public class OffHeapFloatStorage {
 
         this.bids = memory.asSlice(
                 bidOffset,
-                floatRegionBytes
+                floatBytes
         );
 
         this.asks = memory.asSlice(
                 askOffset,
-                floatRegionBytes
+                floatBytes
         );
 
         this.bidQuantities = memory.asSlice(
@@ -181,39 +148,13 @@ public class OffHeapFloatStorage {
                 quantityBytes
         );
 
-
-        System.out.println("\n========== FLOAT STORAGE CONFIGURATION ==========");
-
-        System.out.println(
-                "Allocated native memory: "
-                        + memory.byteSize()
-                        + " bytes"
-        );
-
-        System.out.println(
-                "Physical observation capacity: "
-                        + physicalCapacity
-        );
-
-        System.out.println(
-                "Active retention capacity: " + capacity
-        );
-
-        System.out.println(
-                "Bytes used by active storage regions: "
-                        + requiredBytes
-        );
-
-        System.out.println(
-                "Bytes per logical observation: "
-                        + BYTES_PER_TICK
-        );
-
-        System.out.println(
-                "Storage format: Structure of Arrays (SoA)"
-        );
-
-        System.out.println("==================================================");
+        System.out.println("\n========== OFF-HEAP STORAGE ==========");
+        System.out.println("Allocated bytes: " + memory.byteSize());
+        System.out.println("Bytes per observation: " + BYTES_PER_TICK);
+        System.out.println("Physical capacity: " + physicalCapacity);
+        System.out.println("95% threshold: " + highWatermarkCount);
+        System.out.println("Storage mode: " + storageState);
+        System.out.println("======================================");
     }
 
 
@@ -230,75 +171,108 @@ public class OffHeapFloatStorage {
 
         ensureMemoryAlive();
 
-        validateMarketData(
-                bid,
-                ask,
-                bidQty,
-                askQty
-        );
+        validateMarketData(bid, ask, bidQty, askQty);
 
         if (totalWritten == Long.MAX_VALUE) {
             throw new IllegalStateException(
-                    "Sequence counter has reached its maximum."
+                    "Sequence counter exhausted."
             );
         }
 
-        // Calculate the physical slot to reuse.
-        long slot = totalWritten % capacity;
+        /*
+         * APPENDING:
+         * Write into unused memory sequentially.
+         *
+         * NEAR_CAPACITY:
+         * Continue using remaining unused memory.
+         *
+         * CYCLIC_REUSE:
+         * Reuse the oldest physical slots.
+         */
+
+        long slot;
+
+        if (totalWritten < capacity) {
+
+            // Sequential writing into unused memory.
+            slot = totalWritten;
+
+        } else {
+
+            // All slots have been used.
+            // Begin circular memory reuse.
+            slot = totalWritten % capacity;
+        }
 
         try {
 
-            // Write timestamp.
             timestamps.setAtIndex(
                     ValueLayout.JAVA_LONG,
                     slot,
                     timestamp
             );
 
-            // Write bid price.
             bids.setAtIndex(
                     ValueLayout.JAVA_FLOAT,
                     slot,
                     bid
             );
 
-            // Write ask price.
             asks.setAtIndex(
                     ValueLayout.JAVA_FLOAT,
                     slot,
                     ask
             );
 
-            // Write bid quantity.
             bidQuantities.setAtIndex(
                     ValueLayout.JAVA_LONG,
                     slot,
                     bidQty
             );
 
-            // Write ask quantity.
             askQuantities.setAtIndex(
                     ValueLayout.JAVA_LONG,
                     slot,
                     askQty
             );
 
-            /*
-             * Metadata is updated only after the fields
-             * have been successfully written.
-             */
-
+            // Update metadata after writing all five fields.
             totalWritten++;
 
             if (storedCount < capacity) {
                 storedCount++;
             }
 
+            transitionStorageStateIfRequired();
+
         } catch (RuntimeException e) {
 
             throw new IllegalStateException(
-                    "Failed to store market data in slot " + slot,
+                    "Failed to insert market data.",
                     e
+            );
+        }
+    }
+    private void transitionStorageStateIfRequired() {
+
+        if (storageState == StorageState.APPENDING
+                && storedCount >= highWatermarkCount) {
+
+            storageState = StorageState.NEAR_CAPACITY;
+
+            System.out.println(
+                    "[WARNING] Off-heap memory has reached 95% capacity."
+            );
+
+        }
+
+        if (storedCount >= capacity
+                && storageState != StorageState.CYCLIC_REUSE) {
+
+            storageState = StorageState.CYCLIC_REUSE;
+
+            System.out.println(
+                    "[INFO] Memory capacity exhausted. Circular reuse enabled."
             );
         }
     }
@@ -369,28 +343,30 @@ public class OffHeapFloatStorage {
         return readPhysicalSequence(sequence);
     }
 
-    public Optional<StoredMarketData>readBySequence(long sequence){
-        ensureMemoryAlive();
-        if (sequence < 0 || sequence >= storedCount) {
-            throw new IllegalArgumentException("Sequnce number cannot be negative");
-        }
-        long oldestSequence= getOldestSequence();
-        // The requested record has already been overwritten.
-        if (sequence < oldestSequence) {
+    public Optional<StoredMarketData> readBySequence(
+            long sequence) {
 
-            throw new IndexOutOfBoundsException(
-                    "Requested sequence has been overwritten. "
-                            + "Oldest available sequence: "
-                            + oldestSequence
+        ensureMemoryAlive();
+
+        if (sequence < 0) {
+            throw new IllegalArgumentException(
+                    "Sequence cannot be negative."
             );
         }
 
-        // The requested record has not arrived yet.
+        long oldestSequence = getOldestSequence();
+
+        if (sequence < oldestSequence) {
+            throw new IndexOutOfBoundsException(
+                    "Requested sequence has been overwritten. "
+                            + "Oldest available sequence: " + oldestSequence
+            );
+        }
+
         if (sequence >= totalWritten) {
             return Optional.empty();
         }
 
-        // Retrieve the exact sequence from its physical slot.
         return Optional.of(
                 readPhysicalSequence(sequence)
         );
@@ -418,45 +394,30 @@ public class OffHeapFloatStorage {
 
         if (firstSequence < oldestSequence) {
             throw new IndexOutOfBoundsException(
-                    "Requested batch contains overwritten data. "
-                            + "Oldest available sequence: "
-                            + oldestSequence
+                    "Requested batch contains overwritten data."
             );
         }
 
-        // No observations are available from this sequence yet.
         if (firstSequence >= totalWritten) {
             return Optional.empty();
         }
 
-        // Determine the physical starting slot.
         long startSlot = firstSequence % capacity;
 
-        // Available records before the physical buffer wraps.
         long elementsBeforeWrap = capacity - startSlot;
 
-        // Available records that have actually been written.
         long availableElements = totalWritten - firstSequence;
 
-        /*
-         * Return the largest batch that:
-         * 1. Does not exceed the requested batch size.
-         * 2. Contains only inserted observations.
-         * 3. Does not cross the physical end of the circular buffer.
-         */
         long batchCount = Math.min(
                 maximumElements,
                 Math.min(elementsBeforeWrap, availableElements)
         );
 
-        // Calculate byte sizes and positions.
         long timestampOffset =
                 Math.multiplyExact(startSlot, Long.BYTES);
 
         long floatOffset =
                 Math.multiplyExact(startSlot, Float.BYTES);
-
-        long quantityOffset = timestampOffset;
 
         long timestampBytes =
                 Math.multiplyExact(batchCount, Long.BYTES);
@@ -464,15 +425,9 @@ public class OffHeapFloatStorage {
         long floatBytes =
                 Math.multiplyExact(batchCount, Float.BYTES);
 
-        /*
-         * These are read-only bounded views.
-         * No new native memory is allocated.
-         * No data is copied.
-         */
         MarketDataBatch batch = new MarketDataBatch(
 
                 firstSequence,
-
                 batchCount,
 
                 timestamps.asSlice(
@@ -491,19 +446,18 @@ public class OffHeapFloatStorage {
                 ).asReadOnly(),
 
                 bidQuantities.asSlice(
-                        quantityOffset,
+                        timestampOffset,
                         timestampBytes
                 ).asReadOnly(),
 
                 askQuantities.asSlice(
-                        quantityOffset,
+                        timestampOffset,
                         timestampBytes
                 ).asReadOnly()
         );
 
         return Optional.of(batch);
     }
-
     // ==================================================
     // 4. FIND DATA BY TIMESTAMP
     // ==================================================
@@ -641,6 +595,7 @@ public class OffHeapFloatStorage {
         );
     }
 
+
     public long getRetainedDataBytes() {
         return Math.multiplyExact(
                 storedCount,
@@ -670,6 +625,21 @@ public class OffHeapFloatStorage {
 
         ensureMemoryAlive();
         return asks.asReadOnly();
+    }
+    public StorageState getStorageState() {
+        ensureMemoryAlive();
+        return storageState;
+    }
+
+    public long getRemainingCapacity() {
+        ensureMemoryAlive();
+        return capacity - storedCount;
+    }
+
+    public double getMemoryUtilization() {
+        ensureMemoryAlive();
+
+        return (double) storedCount / capacity * 100.0;
     }
 
 }

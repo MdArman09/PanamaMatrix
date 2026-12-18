@@ -14,7 +14,7 @@ import java.util.Scanner;
 
 public class FloatStorageSession {
 
-    private static final long TEST_CAPACITY = 4096;
+
 
     private static final long INITIAL_OBSERVATIONS = 10000;
 
@@ -37,8 +37,8 @@ public class FloatStorageSession {
             // STEP 2: Create storage over the same allocation.
             OffHeapFloatStorage storage =
                     new OffHeapFloatStorage(
-                            allocation.getAllocatedSegment(),
-                            TEST_CAPACITY
+                            allocation.getAllocatedSegment()
+
                     );
 
             // STEP 3: Insert initial dummy observations.
@@ -434,6 +434,23 @@ public class FloatStorageSession {
                 "Allocated memory: "
                         + storage.getAllocatedBytes()
                         + " bytes"
+        );
+        System.out.println(
+                "Memory utilization: "
+                        + String.format(
+                        "%.2f%%",
+                        storage.getMemoryUtilization()
+                )
+        );
+
+        System.out.println(
+                "Remaining capacity: "
+                        + storage.getRemainingCapacity()
+        );
+
+        System.out.println(
+                "Storage state: "
+                        + storage.getStorageState()
         );
 
         System.out.println("===================================");
