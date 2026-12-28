@@ -7,8 +7,9 @@ import java.lang.foreign.ValueLayout;
 import java.util.Optional;
 import Exception.InvalidMarketDataException;
 import Exception.MemoryNotAllocatedException;
+import api.marketdata.MarketDataReader;
 
-public class OffHeapFloatStorage {
+public class OffHeapFloatStorage implements MarketDataReader {
     /*
      * One logical observation uses:
      *
