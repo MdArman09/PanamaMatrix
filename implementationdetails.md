@@ -700,9 +700,107 @@ It must not assume that a Java object reference is equivalent to a native pointe
 | `ProcessedData` | Exposes calculated output | Implemented |
 | `FloatStorageSession` | Interactive testing and validation | Integration testing |
 
+
 The implementation currently supports raw market-data access and Vector API calculations for mid-price and spread.
 
 Additional financial calculations, such as Delta, Gamma, Vega, Theta, and Monte Carlo simulation, can be developed as separate processing modules using the established data-access contracts.
+
+---
+## Latest Implementation Update – SPSC Producer-Consumer Coordination
+
+### 1. Introduction
+
+The off-heap storage module has been extended with a Single-Producer Single-Consumer (SPSC) coordination mechanism. The primary objective is to prevent the producer from overwriting market-data observations while the consumer is still accessing or processing them.
+
+### 2. Published and Consumed Sequence Tracking
+
+Two sequence counters have been introduced in `OffHeapFloatStorage`:
+
+- **Published Sequence:** Represents the next sequence number that has not yet been published to the consumer.
+- **Consumed Sequence:** Represents the next sequence number that the consumer has not yet finished processing.
+
+The producer updates the published sequence only after successfully writing all five market-data fields into off-heap memory.
+
+The consumer advances the consumed sequence after completing its processing operation.
+
+### 3. VarHandle-Based Synchronization
+
+Java `VarHandle` operations are used to coordinate access to the sequence counters.
+
+- `setRelease()` publishes newly written market data.
+- `getAcquire()` ensures that the consumer observes published data.
+- `compareAndSet()` supports safe advancement of the consumed sequence.
+
+This establishes the required memory visibility between the producer and consumer threads.
+
+### 4. Circular Buffer Overwrite Protection
+
+Previously, the circular storage mechanism could reuse an existing memory slot after reaching physical capacity.
+
+With the new SPSC mechanism, the producer checks the difference between the published and consumed sequences before inserting another observation.
+
+If the number of unconsumed observations reaches the storage capacity, further insertion is rejected.
+
+This introduces a backpressure mechanism that prevents the producer from overwriting data that has not yet been consumed.
+
+### 5. Consumer Acknowledgement
+
+A new method, `advanceConsumedSequence()`, has been introduced.
+
+It updates the consumer's progress after successful processing.
+
+The method validates that the consumer sequence:
+- Does not move backwards.
+- Does not advance beyond the published sequence.
+- Advances only through available observations.
+
+The producer can reuse previously occupied slots only after the consumer has acknowledged the corresponding observations.
+
+### 6. Read and Batch Access Updates
+
+The existing `readBySequence()` and `readContiguousBatch()` methods have been updated to consider the published and consumed sequence boundaries.
+
+The consumer can access only published observations that remain protected by the consumer gate.
+
+The batch retrieval mechanism continues to return read-only `MemorySegment` views.
+
+These views provide the Vector API processing module with direct access to contiguous off-heap market data without copying the original input observations.
+
+### 7. Vector API Consumer Integration
+
+The Vector API processing workflow has been updated to follow the SPSC consumption mechanism.
+
+The consumer retrieves a batch from off-heap storage and passes it to the Vector API processing service.
+
+The processing module calculates mid-price and spread values using SIMD operations.
+
+After successful processing, the session acknowledges the actual number of observations processed.
+
+The consumed sequence is calculated using the returned `ProcessedData` information rather than the originally requested batch size.
+
+This ensures that partially returned batches are acknowledged correctly.
+
+### 8. FloatStorageSession Updates
+
+The interactive `FloatStorageSession` has been updated to support the new producer-consumer sequence tracking.
+
+The `status` command displays published and consumed sequence information along with the remaining storage capacity.
+
+The `next` command reads the next unconsumed observation and acknowledges it after successful reading and display.
+
+The `vector` command processes a requested batch and advances the consumer sequence only after successful Vector API processing.
+
+The `batch`, `read`, `seq`, and `timestamp` commands remain inspection operations and do not automatically acknowledge observations.
+
+### 9. Current Implementation Status
+
+The current implementation establishes the foundation for safe single-producer, single-consumer access to off-heap market data.
+
+It introduces publication tracking, consumer acknowledgement, memory visibility coordination, and overwrite protection.
+
+The implementation currently follows an SPSC model and does not yet provide support for multiple independent producers or consumers.
+
+The next development stage will focus on validating producer-consumer coordination through multithreaded stress testing before introducing multiple Vector API processing workers.
 
 ---
 
